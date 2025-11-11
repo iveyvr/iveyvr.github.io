@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>YouTube WebSocket Control</title>
+</head>
+<body>
+
+<!-- Empty container, player will be injected by YouTube API -->
+<div id="ytplayer"></div>
+
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+
+
+
+  // Try to keep the screen on
+let wakeLock = null;
+
+async function keepScreenOn() {
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    console.log('Screen Wake Lock active');
+  } catch (err) {
+    console.error(`${err.name}, ${err.message}`);
+  }
+}
+
+// Reacquire lock if it’s released
+document.addEventListener('visibilitychange', async () => {
+  if (wakeLock !== null && document.visibilityState === 'visible') {
+    await keepScreenOn();
+  }
+});
+
+keepScreenOn();
+
+
+
+
+
+  let player;
+  let currentVideoId = null;
+  let pendingCommand = null;
+
+  function onYouTubeIframeAPIReady() {
+    console.log("YouTube API ready, waiting for WebSocket messages...");
+
+    // Check localStorage for saved video
+    const savedId = localStorage.getItem("lastVideoId");
+    if (savedId) {
+      console.log("Loading saved video:", savedId);
+      loadVideo(savedId);
+    }
+  }
+
+  // Create player or load new video
+  function loadVideo(videoId, cmd) {
+    if (!player) {
+      player = new YT.Player('ytplayer', {
+        width: '640',
+        height: '360',
+        videoId: videoId,
+        playerVars: {                      // added
+          origin: window.location.origin   // added
+        },                                 // added
+
+        events: {
+          'onReady': () => {
+            console.log("YouTube player ready");
+            const iframe = player.getIframe(); // added
+            iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin'); // added
+            iframe.setAttribute('allow','accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share'); // added
+
+            if (pendingCommand) {
+              runCommand(pendingCommand);
+              pendingCommand = null;
+            }
+          }
+        }
+      });
+      if (cmd) pendingCommand = cmd;
+    } else {
+      player.loadVideoById(videoId);
+      if (cmd) runCommand(cmd);
+    }
+    currentVideoId = videoId;
+    // Save to localStorage
+    localStorage.setItem("lastVideoId", videoId);
+  }
+
+  // Handle commands
+  function runCommand(cmd) {
+    if (!player || !cmd) return;
+
+    if (cmd === "play") {
+      player.playVideo();
+    } else if (cmd === "pause") {
+      player.pauseVideo();
+    } else if (cmd === "reset") {
+      player.pauseVideo();
+      player.seekTo(0);
+    }
+  }
+
+  // WebSocket setup with auto-reconnect
+  function connectSocket() {
+    const ws = new WebSocket("wss://free.blr2.piesocket.com/v3/1?api_key=7GVAvHKKIKiLOPJzM96bOiFyJbX4iyo6u0m7djVw&notify_self=1");
+
+    ws.onopen = () => {
+      console.log("WebSocket connected");
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        console.log("Received:", data);
+
+        let newVideoId = null;
+        if (data.url) {
+          newVideoId = extractVideoId(data.url);
+        }
+
+        const cmd = data.function || data.currentFunc;
+
+        // If new video different from current or localStorage, load it
+        const savedId = localStorage.getItem("lastVideoId");
+        if (newVideoId && newVideoId !== currentVideoId && newVideoId !== savedId) {
+          loadVideo(newVideoId, cmd);
+        } else {
+          runCommand(cmd);
+        }
+
+      } catch (e) {
+        console.error("Invalid message:", event.data);
+      }
+    };
+
+    ws.onclose = () => {
+      console.log("WebSocket closed, reconnecting in 3s...");
+      setTimeout(connectSocket, 3000);
+    };
+
+    ws.onerror = (err) => {
+      console.error("WebSocket error:", err);
+      ws.close();
+    };
+  }
+
+  connectSocket();
+
+  // Extract YouTube video ID from normal or short URL
+  function extractVideoId(url) {
+    const short = url.match(/youtu\.be\/([^?&#]+)/);
+    if (short) return short[1];
+
+    const normal = url.match(/[?&]v=([^&#]+)/);
+    if (normal) return normal[1];
+
+    return url; // fallback if it's already an ID
+  }
+</script>
+
+</body>
+</html>
